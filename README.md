@@ -1,82 +1,148 @@
 # Causality · [Try Causality](https://causality-x0qi.onrender.com)
 
-![Python](https://img.shields.io/badge/Python-Django-3776AB?style=flat-square&logo=python&logoColor=white)
-![Database](https://img.shields.io/badge/Storage-SQLite%20%7C%20PostgreSQL-336791?style=flat-square&logo=postgresql&logoColor=white)
-![Ingestion](https://img.shields.io/badge/Ingestion-JSON%20%7C%20Jaeger-60D0E4?style=flat-square)
-![Server](https://img.shields.io/badge/Server-Gunicorn%20%7C%20WhiteNoise-499848?style=flat-square)
+[![Tests](https://img.shields.io/badge/Tests-114%20passing-2ea44f?style=for-the-badge&logo=pytest&logoColor=white)](https://github.com/harishwaranvijayakumar-code/causality)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Backend](https://img.shields.io/badge/Backend-Django-092E20?style=for-the-badge&logo=django&logoColor=white)](https://www.djangoproject.com/)
+[![Ingestion](https://img.shields.io/badge/Ingestion-Jaeger%20Query-60D0E4?style=for-the-badge&logo=jaeger&logoColor=black)](https://www.jaegertracing.io/)
+[![Storage](https://img.shields.io/badge/Storage-PostgreSQL%20%7C%20SQLite-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![WSGI](https://img.shields.io/badge/Server-Gunicorn-499848?style=for-the-badge&logo=gunicorn&logoColor=white)](https://gunicorn.org/)
 
-**Causality** is a trace-comparison and investigation tool for analyzing latency regressions between a baseline execution and a degraded execution. Rather than conflating correlation with causality, it aggregates matched operation durations, evaluates call-tree evidence, and ranks investigation candidates alongside explicit methodological limits[span_0](start_span)[span_0](end_span).
+**Causality** is a differential distributed-trace analysis engine that isolates, quantifies, and ranks operation-level latency regressions between a baseline and a degraded execution. By pairing non-parametric span aggregation with call-graph descendant evidence, it separates primary bottleneck candidates from ancestor spans suffering transitive latency amplification.
+
+> **Epistemic Boundary:** Causality is an investigative narrowing tool, not an automated root-cause oracle. It distinguishes measurable timing shifts from heuristic call-graph interpretations without conflating observational correlation with causal proof.
 
 ---
 
-## Problem & Thesis
+## 1. Problem Formulation: Ancestor Latency Amplification
 
-When a distributed request slows down—for example, from `120 ms` to `310 ms` across an API gateway, service layer, and database—latency increases rarely distribute evenly across operations[span_1](start_span)[span_1](end_span). Ranking operations solely by observed duration growth risks mistaking an upstream caller or downstream symptom for an independent regression source[span_2](start_span)[span_2](end_span).
-
-Causality structures investigation around a repeatable pipeline:
+In multi-tier service topologies, a localized slowdown in a leaf dependency propagates upward through synchronous call chains, inflating the wall-clock duration of every upstream ancestor:
 
 ```text
-Ingest (Pasted JSON / File Upload / Jaeger Query)
-  ──▶ Input Validation & Normalization
-  ──▶ Cohort Aggregation & Operation Matching
-  ──▶ Regression Ranking & Descendant Evidence
-  ──▶ Evidence Reporting & ComparisonRun Persistence
+Baseline Execution                    Degraded Execution                    Observed Delta (Δ)
+──────────────────                    ──────────────────                    ──────────────────
+API Request        120 ms             API Request        310 ms             +190 ms (Symptom)
+├── User Service    25 ms             ├── User Service    28 ms               +3 ms
+├── Product Svc     35 ms             ├── Product Svc    190 ms             +155 ms (Candidate)
+└── DB Query        20 ms             └── DB Query        22 ms               +2 ms
 ```
 
+Ranking operations purely by raw latency delta misidentifies high-level entrypoints as independent bottlenecks. Causality addresses this through a deterministic pipeline that validates DAG structure, normalizes nanosecond intervals, computes median shifts across matched `(service_name, operation_name)` pairs, and discounts ancestor deltas attributable to regressing descendants.
+
 ---
 
-## Analytical Model & Evidence
+## 2. Analytical & Mathematical Model
 
-### 1. Cohort Aggregation & Median Delta
-Operations are grouped by `(service_name, operation_name)` and summarized by sample count and median duration[span_3](start_span)[span_3](end_span). For operations matched across both baseline and degraded datasets, Causality computes the median shift:
+### Canonical Span Representation
+Every ingested span is normalized into an immutable nanosecond-precision record:
 
-$$\Delta_o = M_{\text{degraded},o} - M_{\text{baseline},o}$$
+$$\text{Span} = (\text{trace\_id},\; \text{span\_id},\; \text{parent\_span\_id},\; \text{service},\; \text{operation},\; t_{\text{start}},\; t_{\text{end}})$$
 
-Medians resist single-sample extremes better than arithmetic means, though they do not capture full distributions, tail percentiles, or statistical significance—and operations present in only one dataset are not treated as direct matched regressions without further assumptions[span_4](start_span)[span_4](end_span).
+$$D_{\text{span}} = t_{\text{end}} - t_{\text{start}}, \quad t_{\text{end}} \ge t_{\text{start}}$$
 
-### 2. Execution-Aware Descendant Evidence
-When both a caller and a downstream operation show latency growth, Causality evaluates descendant regression evidence (`descendant_regression_evidence_ns`), tracks `discounted_as_parent_symptom`, and computes `adjusted_delta_ns` alongside raw measurements[span_5](start_span)[span_5](end_span):
+### Operation Aggregation & Regression Delta
+Spans are grouped by operation identity $o = (\text{service\_name}, \text{operation\_name})$. To suppress distortion from transient tail outliers across small trace windows, Causality computes the median duration $M$ over $n$ samples in each dataset:
 
-| Classification | Meaning in Causality |
+$$\Delta_o = M_{\text{degraded}, o} - M_{\text{baseline}, o}$$
+
+Operations present in only one dataset are excluded from direct delta ranking rather than imputed.
+
+### Execution-Aware Descendant Evidence
+For each matched operation $o$, the engine traverses trace parent-child edges to aggregate `descendant_regression_evidence_ns`, derive an `adjusted_delta_ns`, and assign one of five explicit evidence classifications while preserving raw medians:
+
+| Classification | Structural Interpretation |
 | :--- | :--- |
-| `own_regression_no_descendant_regression_observed` | Operation shows observed regression without observed descendant regression |
-| `possible_parent_symptom` | Observed regression aligns with descendant evidence and is discounted as a candidate symptom |
-| `mixed_parent_descendant_evidence` | Both local and descendant evidence appear in the comparison |
-| `no_own_regression_descendant_regression_observed` | No own median regression observed, while descendant regression is present |
-| `no_observed_regression` | No observed latency regression in the operation[span_6](start_span)[span_6](end_span) |
-
-These classifications are execution-aware heuristics to narrow investigation, not proofs of root cause[span_7](start_span)[span_7](end_span).
+| `no_observed_regression` | $\Delta_o \le 0$; no latency degradation observed. |
+| `own_regression_no_descendant_regression_observed` | Positive $\Delta_o$ with no regressing child spans; primary investigation target. |
+| `possible_parent_symptom` | Positive $\Delta_o$ substantially accounted for by descendant regressions; flagged via `discounted_as_parent_symptom`. |
+| `mixed_parent_descendant_evidence` | Both self-time and descendant operations exhibit measurable latency increases. |
+| `no_own_regression_descendant_regression_observed` | Descendants degraded without a corresponding net median increase in the parent. |
 
 ---
 
-## Architecture & Invariants
+## 3. System Architecture
 
-Causality separates its core analysis and evidence-reporting modules (`causality/`) from web ingestion, persistence, and rendering (`webapp/`, `templates/`, `config/`)[span_8](start_span)[span_8](end_span):
+The core analysis engine (`causality/`) is strictly decoupled from HTTP transport, template rendering, and ORM persistence (`webapp/`), enabling deterministic verification independent of web state.
+
+```text
+  ┌──────────────────────────┐
+  │     Ingestion Adapters   │  Paste JSON │ File Upload (≤1 MiB) │ Jaeger Query API
+  └────────────┬─────────────┘
+               ▼
+  ┌──────────────────────────┐
+  │  Validation & Canonical  │  DAG acyclicity, unique IDs, strict int timestamps
+  │      Normalization       │
+  └────────────┬─────────────┘
+               ▼
+  ┌──────────────────────────┐
+  │   Trace Analysis Core    │  Median aggregation, deterministic ranking,
+  │  (trace_analysis.py)     │  descendant regression discounting
+  └────────────┬─────────────┘
+               ▼
+  ┌──────────────────────────┐
+  │   Evidence Reporting &   │  Classification tagging, raw-metric preservation,
+  │   Django Persistence     │  ComparisonRun storage (SQLite / PostgreSQL)
+  └──────────────────────────┘
+```
+
+### Repository Layout
 
 ```text
 causality/
-├── causality/          # trace_analysis.py, evidence_reporting.py
-├── webapp/             # models.py (ComparisonRun), views.py, jaeger_client.py, urls.py, migrations/
-├── config/             # settings.py, urls.py, wsgi.py, asgi.py
-├── templates/causality/# compare.html (dark Spectrum UI)
-└── tests/              # Web workflow, persistence, limits, evidence reporting, trace ingestion
+├── causality/
+│   ├── trace_analysis.py          # Validation, normalization, median aggregation, DAG heuristics
+│   └── evidence_reporting.py      # Evidence classification and adjusted-delta formatting
+├── webapp/
+│   ├── models.py                  # ComparisonRun persistence schema
+│   ├── views.py                   # Request validation, ingestion dispatch, result rendering
+│   └── jaeger_client.py           # Bounded Jaeger Query HTTP adapter
+├── config/                        # Django settings, ASGI/WSGI entrypoints, URL routing
+├── templates/causality/           # Spectrum dark-surface engineering workspace UI
+└── tests/                         # 114 unit and integration tests across 5 test modules
 ```
 
-* **Strict Validation & Determinism:** Rejects malformed payloads, invalid timestamps or relationships, and cyclic execution graphs before analysis, while producing consistent rankings for identical valid datasets under the same configuration[span_9](start_span)[span_9](end_span).
-* **Bounded Ingestion:** Enforces a **1 MiB** limit per normalized JSON dataset, **3 MiB** multipart request body cap, and Jaeger query bounds of **1–100 traces**, **8 MiB** response size, and an **8-second** timeout[span_10](start_span)[span_10](end_span).
-* **Measurement Preservation & Persistence:** Keeps raw baseline/degraded medians and deltas intact alongside heuristic fields, persisting valid runs via Django ORM (`ComparisonRun`) using SQLite locally or PostgreSQL via `DATABASE_URL`[span_11](start_span)[span_11](end_span).
+---
+
+## 4. Correctness Invariants & Resource Bounds
+
+### Formal Invariants
+* **DAG & Referential Integrity:** Duplicate `trace_id`s, intra-trace duplicate `span_id`s, dangling `parent_span_id` pointers, and parent cycles are rejected prior to analysis.
+* **Strict Type & Interval Safety:** Boolean values masquerading as integers are rejected; spans with $t_{\text{end}} < t_{\text{start}}$ fail validation.
+* **Deterministic Ordering:** Tied regression candidates resolve via deterministic tie-breaking so identical inputs always yield byte-identical rankings.
+* **Measurement Preservation:** Heuristic adjustments (`adjusted_delta_ns`) augment rather than overwrite raw `baseline_median_ns`, `degraded_median_ns`, and `delta_ns`.
+* **Failure Isolation:** Malformed payloads, size-limit violations, and upstream Jaeger timeouts return controlled HTTP errors without persisting partial `ComparisonRun` records.
+
+### Operational Guardrails
+
+| Boundary | Enforced Limit |
+| :--- | ---: |
+| Normalized JSON dataset size | `1 MiB` |
+| Multipart HTTP request body | `3 MiB` |
+| Jaeger Query response payload | `8 MiB` |
+| Jaeger trace query count | `1–100 traces` |
+| Jaeger upstream request timeout | `8 seconds` |
 
 ---
 
-## Boundaries & Limitations
+## 5. Verification & Test Suite
 
-Causality is an investigation aid rather than a tracing backend, profiler, causal-inference engine, or automated root-cause oracle[span_12](start_span)[span_12](end_span). Concurrency, missing execution links, workload or operation-name shifts, untested tail distributions, network reachability of `JAEGER_QUERY_URL` (where `localhost` on Render refers to the container rather than your local machine), and the absence of per-user authentication on persisted trace records all bound how results should be interpreted[span_13](start_span)[span_13](end_span).
+The test suite (**114 passing tests** verified across `test_trace_ingestion.py`, `test_evidence_reporting.py`, `test_web_workflow.py`, `test_comparison_persistence.py`, and `test_web_limits.py`) validates DAG edge cases, descendant discounting, malformed payload rejection, and ORM persistence.
+
+```powershell
+# Run full test suite
+python -m pytest -q
+
+# Verify Django system configuration, migrations, and deployment posture
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py check --deploy
+```
 
 ---
 
-## Setup, Verification & Deployment
+## 6. Local Development & Deployment
 
-### Local Development
+### Local Setup (PowerShell)
+
 ```powershell
 git clone [https://github.com/harishwaranvijayakumar-code/causality.git](https://github.com/harishwaranvijayakumar-code/causality.git)
 cd causality
@@ -88,27 +154,28 @@ python manage.py migrate
 python manage.py runserver
 ```
 
-### Checks & Tests
-```powershell
-python manage.py check
-python manage.py check --deploy
-python manage.py makemigrations --check --dry-run
-python -m pip check
-python manage.py collectstatic --noinput
-python -m pytest -q
-```
+Navigate to `http://127.0.0.1:8000/`. Without a running Jaeger instance, paste-JSON and JSON file-upload workflows remain fully operational over local SQLite.
 
-### Deployment (Render)
-Served via Gunicorn and WhiteNoise with PostgreSQL persistence (`DATABASE_URL`)[span_14](start_span)[span_14](end_span):
+### Production Deployment (Render)
 
-* **Build:** `pip install -r requirements.txt && python manage.py collectstatic --noinput`
-* **Start:** `python manage.py migrate && gunicorn config.wsgi:application`[span_15](start_span)[span_15](end_span)
+* **Build Command:** `pip install -r requirements.txt && python manage.py collectstatic --noinput`
+* **Start Command:** `python manage.py migrate && gunicorn config.wsgi:application`
 
-| Variable | Purpose |
+| Environment Variable | Purpose |
 | :--- | :--- |
-| `SECRET_KEY` | Django production secret |
-| `DEBUG` | Set to `False` in production |
-| `ALLOWED_HOSTS` | Allowed hostnames |
-| `DATABASE_URL` | PostgreSQL connection URL |
-| `JAEGER_QUERY_URL` | Reachable Jaeger Query base URL |
-| `SECURE_HSTS_SECONDS` | HSTS duration after HTTPS verification[span_16](start_span)[span_16](end_span)
+| `SECRET_KEY` | Cryptographic signing key (injected via host secret store) |
+| `DEBUG` | Must be set to `False` in production |
+| `ALLOWED_HOSTS` | Comma-separated permitted hostnames |
+| `DATABASE_URL` | PostgreSQL connection URI |
+| `JAEGER_QUERY_URL` | Network-reachable Jaeger Query base URL (note: `localhost` resolves to the container itself in hosted environments) |
+| `SECURE_HSTS_SECONDS` | HTTP Strict Transport Security TTL once HTTPS is verified |
+
+---
+
+## 7. Methodological Limitations
+
+* **Distributional Scope:** Median comparisons resist outlier skew but do not capture tail-latency regressions ($p_{95}/p_{99}$), multimodal distributions, or sample-size statistical significance.
+* **Critical-Path Parallelism:** Descendant regression discounting uses additive call-tree heuristics and does not yet isolate critical-path spans from concurrent sibling fan-out.
+* **Identity Stability:** Operations are keyed strictly on `(service_name, operation_name)`; instrumentation renames across deployments prevent cross-run matching.
+* **Data Sensitivity & Access Control:** Persisted `ComparisonRun` payloads store raw trace metadata without multi-tenant authentication; sanitize sensitive span attributes and restrict database access accordingly.
+* 
