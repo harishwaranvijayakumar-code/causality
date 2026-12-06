@@ -178,4 +178,3 @@ Navigate to `http://127.0.0.1:8000/`. Without a running Jaeger instance, paste-J
 * **Critical-Path Parallelism:** Descendant regression discounting uses additive call-tree heuristics and does not yet isolate critical-path spans from concurrent sibling fan-out.
 * **Identity Stability:** Operations are keyed strictly on `(service_name, operation_name)`; instrumentation renames across deployments prevent cross-run matching.
 * **Data Sensitivity & Access Control:** Persisted `ComparisonRun` payloads store raw trace metadata without multi-tenant authentication; sanitize sensitive span attributes and restrict database access accordingly.
-* 
