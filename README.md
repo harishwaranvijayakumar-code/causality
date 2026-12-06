@@ -39,14 +39,12 @@ Ranking operations purely by raw latency delta misidentifies high-level entrypoi
 ## 2. Analytical & Mathematical Model
 
 ### Canonical Span Representation
-Every ingested span is normalized into an immutable nanosecond-precision record:
-
-$$\text{Span} = (\text{trace\_id},\; \text{span\_id},\; \text{parent\_span\_id},\; \text{service},\; \text{operation},\; t_{\text{start}},\; t_{\text{end}})$$
+Every ingested span is normalized into an immutable nanosecond-precision record keyed by `trace_id`, `span_id`, `parent_span_id`, `service_name`, and `operation_name`:
 
 $$D_{\text{span}} = t_{\text{end}} - t_{\text{start}}, \quad t_{\text{end}} \ge t_{\text{start}}$$
 
 ### Operation Aggregation & Regression Delta
-Spans are grouped by operation identity $o = (\text{service\_name}, \text{operation\_name})$. To suppress distortion from transient tail outliers across small trace windows, Causality computes the median duration $M$ over $n$ samples in each dataset:
+Spans are grouped by operation identity $o = (\text{service}, \text{operation})$. To suppress distortion from transient tail outliers across small trace windows, Causality computes the median duration $M$ over $n$ samples in each dataset:
 
 $$\Delta_o = M_{\text{degraded}, o} - M_{\text{baseline}, o}$$
 
