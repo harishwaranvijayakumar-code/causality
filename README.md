@@ -17,13 +17,19 @@
 
 In multi-tier service topologies, a localized slowdown in a leaf dependency propagates upward through synchronous call chains, inflating the wall-clock duration of every upstream ancestor:
 
-```text
-Baseline Execution                    Degraded Execution                    Observed Delta (Δ)
-──────────────────                    ──────────────────                    ──────────────────
-API Request        120 ms             API Request        310 ms             +190 ms (Symptom)
-├── User Service    25 ms             ├── User Service    28 ms               +3 ms
-├── Product Svc     35 ms             ├── Product Svc    190 ms             +155 ms (Candidate)
-└── DB Query        20 ms             └── DB Query        22 ms               +2 ms
+```mermaid
+flowchart TD
+    subgraph Base["Baseline Execution"]
+        B_API["API Request<br/>120 ms"] --> B_User["User Service<br/>25 ms"]
+        B_API --> B_Prod["Product Service<br/>35 ms"]
+        B_API --> B_DB["DB Query<br/>20 ms"]
+    end
+
+    subgraph Deg["Degraded Execution & Delta"]
+        D_API["API Request<br/>310 ms (+190 ms · Symptom)"] --> D_User["User Service<br/>28 ms (+3 ms)"]
+        D_API --> D_Prod["Product Service<br/>190 ms (+155 ms · Candidate)"]
+        D_API --> D_DB["DB Query<br/>22 ms (+2 ms)"]
+    end
 ```
 
 Ranking operations purely by raw latency delta misidentifies high-level entrypoints as independent bottlenecks. Causality addresses this through a deterministic pipeline that validates DAG structure, normalizes nanosecond intervals, computes median shifts across matched `(service_name, operation_name)` pairs, and discounts ancestor deltas attributable to regressing descendants.
@@ -63,25 +69,11 @@ For each matched operation $o$, the engine traverses trace parent-child edges to
 
 The core analysis engine (`causality/`) is strictly decoupled from HTTP transport, template rendering, and ORM persistence (`webapp/`), enabling deterministic verification independent of web state.
 
-```text
-  ┌──────────────────────────┐
-  │     Ingestion Adapters   │  Paste JSON │ File Upload (≤1 MiB) │ Jaeger Query API
-  └────────────┬─────────────┘
-               ▼
-  ┌──────────────────────────┐
-  │  Validation & Canonical  │  DAG acyclicity, unique IDs, strict int timestamps
-  │      Normalization       │
-  └────────────┬─────────────┘
-               ▼
-  ┌──────────────────────────┐
-  │   Trace Analysis Core    │  Median aggregation, deterministic ranking,
-  │  (trace_analysis.py)     │  descendant regression discounting
-  └────────────┬─────────────┘
-               ▼
-  ┌──────────────────────────┐
-  │   Evidence Reporting &   │  Classification tagging, raw-metric preservation,
-  │   Django Persistence     │  ComparisonRun storage (SQLite / PostgreSQL)
-  └──────────────────────────┘
+```mermaid
+flowchart TD
+    Ingest["Ingestion Adapters<br/>(Paste JSON · File Upload ≤ 1 MiB · Jaeger Query API)"] --> Valid["Validation & Canonical Normalization<br/>(DAG acyclicity, unique IDs, strict int timestamps)"]
+    Valid --> Core["Trace Analysis Core (trace_analysis.py)<br/>(Median aggregation, deterministic ranking, descendant discounting)"]
+    Core --> Report["Evidence Reporting & Django Persistence<br/>(Classification tagging, raw-metric preservation, ComparisonRun)"]
 ```
 
 ### Repository Layout
